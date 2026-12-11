@@ -1,0 +1,173 @@
+# 放到你自己 ZWRT fork 的 .github/workflows/build-g7615.yml，提交到 next 分支。
+#
+# 目的：编出 immortalwrt-zte-zx279133-zte_g7615-initramfs.itb，用于 A1 内存引导验证。
+#
+# 与上游默认产物的唯一差别：把 g7615 DTS 的分区表换成我们这台 CT 机的真实布局，
+# 且全部 read-only、移除 linux,ubi。原因见 g7615v1-plan/A1-上游情报与构建方案.md §7：
+# 上游 Scheme A 把 0x07700000 起 136 MiB 规划成 kernel(8M)+ubi(128M)，而实测那一段是
+# framework(16M)+framework1(16M)+plugin_data(104M)。若照上游产物引导，UBI 会在这段
+# 未格式化的 OEM 数据上做 auto-attach，有写坏 plugin_data 的风险（该分区未备份）。
+
+name: Build G7615 A1-safe initramfs
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'ZWRT branch'
+        required: true
+        default: 'next'
+        type: string
+
+concurrency:
+  group: g7615-build-${{ inputs.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: zte_g7615 initramfs (真实分区 / 全只读 / 无 UBI)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+
+    steps:
+      - name: 腾出磁盘空间
+        run: |
+          echo "before:"; df -h / | tail -1
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/share/swift \
+                      /opt/az /usr/local/.ghcup
+          sudo apt-get clean
+          echo "after:"; df -h / | tail -1
+
+      - name: 检出源码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -y
+          PKGS="build-essential autoconf automake autopoint binutils bison bzip2 ccache \
+                clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+                gcc-multilib g++-multilib git gnutls-dev gperf haveged help2man intltool \
+                lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev \
+                libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+                libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz \
+                mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 \
+                python3-pip python3-ply python3-docutils python3-pyelftools qemu-utils \
+                re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
+                unzip vim wget xmlto xxd zlib1g-dev zstd"
+          sudo apt-get install -y --no-install-recommends $PKGS || {
+            for p in $PKGS; do
+              sudo apt-get install -y --no-install-recommends "$p" || echo "== SKIP $p =="
+            done
+          }
+
+      - name: 安装 feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 改写 G7615 分区表为真实 CT 布局（全只读、无 UBI）
+        run: |
+          cat > /tmp/patch_g7615.py <<'PY'
+          import re, sys, pathlib
+          p = pathlib.Path("target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts")
+          s = p.read_text()
+          # 来源：A0 实机取证 sysfs /sys/class/mtd/mtdN/offset + size，12 段严格首尾相接
+          parts = [
+              ("u-boot",         0x00000000, 0x00300000),
+              ("others",         0x00300000, 0x00200000),
+              ("parameter tags", 0x00500000, 0x00400000),
+              ("wlan",           0x00900000, 0x00400000),
+              ("usercfg",        0x00D00000, 0x00800000),
+              ("dbus",           0x01500000, 0x00200000),
+              ("kernel1",        0x01700000, 0x03000000),
+              ("kernel2",        0x04700000, 0x03000000),
+              ("framework",      0x07700000, 0x01000000),
+              ("framework1",     0x08700000, 0x01000000),
+              ("plugin_data",    0x09700000, 0x06800000),
+              ("bbt_reserved",   0x0FF00000, 0x00100000),
+          ]
+          cur = 0
+          for n, o, sz in parts:
+              assert o == cur, "gap/overlap at %s: got %#x want %#x" % (n, o, cur)
+              cur = o + sz
+          assert cur == 0x10000000, hex(cur)
+
+          b = ["\t\tpartitions {",
+               '\t\t\tcompatible = "fixed-partitions";',
+               "\t\t\t#address-cells = <1>;",
+               "\t\t\t#size-cells = <1>;", ""]
+          for n, o, sz in parts:
+              b += ["\t\t\tpartition@%x {" % o,
+                    '\t\t\t\tlabel = "%s";' % n,
+                    "\t\t\t\treg = <0x%08x 0x%08x>;" % (o, sz),
+                    "\t\t\t\tread-only;",
+                    "\t\t\t};", ""]
+          b.append("\t\t};")
+          new = "\n".join(b) + "\n"
+
+          pat = re.compile(r"\t\tpartitions \{.*?\n\t\t\};\n", re.S)
+          assert pat.search(s), "找不到 partitions 块——上游 DTS 结构已变，请人工核对后再编"
+          s2 = pat.sub(new, s, count=1)
+          assert "linux,ubi" not in s2, "linux,ubi 未清除干净"
+          assert s2.count("partition@") == len(parts), s2.count("partition@")
+          p.write_text(s2)
+          print("OK %d -> %d bytes, %d 个只读分区" % (len(s), len(s2), len(parts)))
+          PY
+          python3 /tmp/patch_g7615.py
+          echo "--- 确认产物 ---"
+          grep -c 'read-only' target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts
+          grep -c 'linux,ubi' target/linux/zte/files/arch/arm64/boot/dts/zte/zx279132-zte-g7615.dts || echo "linux,ubi: 0 (符合预期)"
+
+      - name: 配置机型
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+          EOF
+          make defconfig
+          echo "--- 生效的关键项 ---"
+          grep -E 'CONFIG_TARGET_zte|DEVICE_zte_g7615|INITRAMFS_SEPARATE' .config
+
+      - name: 预下载
+        run: make download -j8 || make download -j1 V=s
+
+      - name: 编译
+        run: make -j$(nproc) || make -j1 V=s
+
+      - name: 检查产物
+        run: |
+          echo "=== bin/targets/zte/zx279133/ ==="
+          ls -lh bin/targets/zte/zx279133/ || true
+          ITB=$(ls bin/targets/zte/zx279133/*g7615*initramfs* 2>/dev/null | head -1 || true)
+          if [ -z "$ITB" ]; then
+            echo "::error::没有产出 initramfs.itb"
+            exit 1
+          fi
+          echo "ITB=$ITB"
+          echo "=== FIT 配置节点检查（必须看到 conf@132SG）==="
+          strings "$ITB" | grep -o 'conf@[0-9A-Za-z]*' | sort -u
+          strings "$ITB" | grep -q 'conf@132SG' || { echo "::error::缺 conf@132SG，U-Boot 会 do_sync exception"; exit 1; }
+          echo "=== 机型串检查 ==="
+          strings "$ITB" | grep -i -m5 'G7615' || true
+          echo "=== SHA256 ==="
+          sha256sum "$ITB" | tee initramfs.sha256
+
+      - name: 上传产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: g7615-initramfs-a1safe
+          path: |
+            bin/targets/zte/zx279133/*g7615*initramfs*
+            bin/targets/zte/zx279133/sha256sums
+            initramfs.sha256
+          if-no-files-found: error
+          retention-days: 30
