@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1499 @@
+@@ -0,0 +1,1365 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -202,55 +202,27 @@ Wi-Fi-populated board device trees.
 +};
 +
 +/*
-+ * ZX279132 (G7615) cold-boot PCIe0 PHY0 (48 entries) plus shared
-+ * PCIe1/2 PHY1/2 pre/post tables (base = 0x15206000), per upstream
-+ * issue #49 verified on G7615 V1.
++ * ZX279132 (G7615) unified cold-boot PCIe0 + shared PCIe1/2 SerDes PHY
++ * calibration table (base = 0x15206000; verified across G7615 V1 / HX5-FM1Pro
++ * cold boots without writing RO status register 0x03c).
 + */
-+static const struct zx_serdes_reg zx132_phy0_init_seq[] = {
-+	{ 0x008, 0x00000000 }, { 0x00c, 0x00000000 }, { 0x010, 0x00000000 },
-+	{ 0x014, 0x00000000 }, { 0x018, 0x00000000 }, { 0x01c, 0x00000000 },
-+	{ 0x020, 0x00400000 }, { 0x024, 0x00000000 }, { 0x028, 0x00000000 },
-+	{ 0x02c, 0x01440000 }, { 0x030, 0x10000300 }, { 0x034, 0x00000000 },
-+	{ 0x038, 0x00000000 }, { 0x03c, 0xc0000000 }, { 0x040, 0x00002000 },
-+	{ 0x044, 0x00000000 }, { 0x048, 0x00000000 }, { 0x04c, 0x00000000 },
-+	{ 0x050, 0x00008ac0 }, { 0x054, 0x00000000 }, { 0x058, 0x00000000 },
-+	{ 0x05c, 0x80000000 }, { 0x060, 0x0000180f }, { 0x064, 0x02070004 },
-+	{ 0x068, 0x30000000 }, { 0x06c, 0x33315200 }, { 0x070, 0x203c003e },
-+	{ 0x074, 0x00000003 }, { 0x07c, 0x000000e0 }, { 0x080, 0x00100800 },
-+	{ 0x084, 0x032480c1 }, { 0x088, 0x022a40c1 }, { 0x08c, 0x08000187 },
-+	{ 0x090, 0x111c8684 }, { 0x094, 0x20010044 }, { 0x098, 0x00190019 },
-+	{ 0x09c, 0x00640028 }, { 0x0a0, 0x00a00064 }, { 0x0a4, 0x02060e0e },
-+	{ 0x0a8, 0x11110302 }, { 0x0ac, 0x03a88812 }, { 0x0b0, 0x00000000 },
-+	{ 0x0b4, 0x00000000 }, { 0x0b8, 0x00000000 }, { 0x0bc, 0x00000000 },
-+	{ 0x0c0, 0x00000000 }, { 0x0c4, 0x00000000 }, { 0x0c8, 0x00000000 },
-+};
-+
-+/* ZX279132 PCIe1/2 shared dual-lane PHY1/2 calibration tables */
-+static const struct zx_serdes_reg zx132_phy12_pre_seq[] = {
-+	{ 0x0d0, 0x00000000 }, { 0x0d4, 0x00000000 }, { 0x0d8, 0x00000000 },
-+	{ 0x0dc, 0x00000000 }, { 0x0e0, 0x00000000 }, { 0x0e4, 0x00000000 },
-+	{ 0x0e8, 0x00400000 }, { 0x0ec, 0x00000000 },
-+};
-+
-+static const struct zx_serdes_reg zx132_phy12_post_seq[] = {
-+	{ 0x0f8, 0x00000000 }, { 0x0fc, 0x01444400 }, { 0x100, 0x10000300 },
-+	{ 0x104, 0x00000000 }, { 0x108, 0x00000000 }, { 0x10c, 0x00000000 },
-+	{ 0x110, 0x00000000 }, { 0x114, 0x002000e0 }, { 0x118, 0x00000000 },
-+	{ 0x11c, 0x00000000 }, { 0x120, 0x00000000 }, { 0x124, 0x008ae000 },
-+	{ 0x128, 0x0000008a }, { 0x12c, 0x00000000 }, { 0x130, 0x00000000 },
-+	{ 0x134, 0x00000000 }, { 0x138, 0x00000000 }, { 0x13c, 0x00800000 },
-+	{ 0x140, 0x00000000 }, { 0x144, 0x0000180f }, { 0x148, 0x0000180f },
-+	{ 0x14c, 0x02070004 }, { 0x150, 0x30000000 }, { 0x154, 0x33315200 },
-+	{ 0x158, 0x203c003e }, { 0x15c, 0x00000003 }, { 0x160, 0x000a0202 },
-+	{ 0x164, 0x02070004 }, { 0x168, 0x30000000 }, { 0x16c, 0x33315200 },
-+	{ 0x170, 0x203c003e }, { 0x174, 0x00000003 }, { 0x17c, 0x000000e0 },
-+	{ 0x180, 0x00100800 }, { 0x184, 0x032480c1 }, { 0x188, 0x022a40c1 },
-+	{ 0x18c, 0x08000187 }, { 0x190, 0x111c8684 }, { 0x194, 0x20010044 },
-+	{ 0x198, 0x00190019 }, { 0x19c, 0x00640028 }, { 0x1a0, 0x00a00064 },
-+	{ 0x1a4, 0x02060e0e }, { 0x1a8, 0x11110302 }, { 0x1ac, 0x03a88812 },
-+	{ 0x1b0, 0x00190019 }, { 0x1b4, 0x00640028 }, { 0x1b8, 0x00a00064 },
-+	{ 0x1bc, 0x02060e0e }, { 0x1c0, 0x11110302 }, { 0x1c4, 0x03a88812 },
-+	{ 0x1c8, 0x00000000 },
++static const struct zx_serdes_reg zx132_phy_init_seq[] = {
++	{ 0x02c, 0x01440000 }, { 0x030, 0x10000300 }, { 0x050, 0x00008ac0 },
++	{ 0x060, 0x0000180f }, { 0x064, 0x02070004 }, { 0x068, 0x30000000 },
++	{ 0x06c, 0x33315200 }, { 0x070, 0x203c003e }, { 0x074, 0x00000003 },
++	{ 0x078, 0x000a0202 }, { 0x07c, 0x000000e0 }, { 0x084, 0x032480c1 },
++	{ 0x088, 0x022a40c1 }, { 0x090, 0x111c8684 }, { 0x094, 0x20010044 },
++	{ 0x0a4, 0x02060e0e }, { 0x0ac, 0x03a88812 }, { 0x0cc, 0x00500000 },
++	{ 0x0fc, 0x01444400 }, { 0x100, 0x10000300 }, { 0x114, 0x002000e0 },
++	{ 0x124, 0x008ae000 }, { 0x128, 0x0000008a }, { 0x144, 0x0000180f },
++	{ 0x148, 0x0000180f }, { 0x14c, 0x02070004 }, { 0x150, 0x30000000 },
++	{ 0x154, 0x33315200 }, { 0x158, 0x203c003e }, { 0x15c, 0x00000003 },
++	{ 0x160, 0x000a0202 }, { 0x164, 0x02070004 }, { 0x168, 0x30000000 },
++	{ 0x16c, 0x33315200 }, { 0x170, 0x203c003e }, { 0x174, 0x00000003 },
++	{ 0x178, 0x000a0202 }, { 0x17c, 0x000000e0 }, { 0x184, 0x032480c1 },
++	{ 0x188, 0x022a40c1 }, { 0x190, 0x111c8684 }, { 0x194, 0x20010044 },
++	{ 0x1a4, 0x02060e0e }, { 0x1ac, 0x03a88812 }, { 0x1bc, 0x02060e0e },
++	{ 0x1c4, 0x03a88812 },
 +};
 +
 +/* Verified from OEM zx133_pcie_controller_setup() for 2x 1-lane mode */
@@ -593,18 +565,11 @@ Wi-Fi-populated board device trees.
 +static void zx279133_pcie_power_disable(void *data)
 +{
 +	struct zx279133_pcie *pcie = data;
-+	u32 val;
 +
 +	if (!pcie->hw_powered)
 +		return;
 +
-+	if (pcie->is_zx279132 && pcie->top_base) {
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		writel(val & ~ZX_TOP_PCIE_PHY_RSTN,
-+		       pcie->top_base + ZX_TOP_RESET_CTRL);
-+	} else {
-+		reset_control_assert(pcie->phy_rst);
-+	}
++	reset_control_assert(pcie->phy_rst);
 +	clk_disable_unprepare(pcie->ref_clk);
 +	clk_disable_unprepare(pcie->cci_aclk);
 +	clk_disable_unprepare(pcie->pclk);
@@ -613,11 +578,9 @@ Wi-Fi-populated board device trees.
 +
 +/*
 + * Access-order redline: TOP_CRM + 0x3c BIT(0)|BIT(1) clocks MUST be enabled
-+ * before any MMIO read to PCIe PHY/CSR/DBI. On ZX279132 the shared PHY
-+ * reset MUST stay asserted until zx279132_pcie_serdes_init_locked() runs
-+ * the full OEM reset/calibration sequence; releasing it here (before the
-+ * TOPCRM refclk mux and SYSCTRL AXI bridge setup) can wedge the AXI fabric
-+ * on cold boot even while the CPU is only printing PCIe ranges.
++ * and TOP_CRM + 0x60 BIT(6) PHY reset MUST be released BEFORE any MMIO read
++ * to PCIe PHY (0x15206000/0x15204000), CSR, or DBI, otherwise unpowered AXI
++ * transactions hang the bus on cold boot.
 + */
 +static int zx279133_pcie_enable_clks_and_release_reset(struct zx279133_pcie *pcie)
 +{
@@ -653,31 +616,21 @@ Wi-Fi-populated board device trees.
 +		}
 +	}
 +
-+	/*
-+	 * ZX279132 cold boot: keep the shared PCIe PHY reset asserted here.
-+	 * The reset is asserted/deasserted with the OEM sequence together with
-+	 * TOPCRM refclk mux, SYSCTRL AXI attributes and SerDes calibration in
-+	 * zx279132_pcie_serdes_init_locked().  Releasing it in probe before
-+	 * dw_pcie_host_init() was observed to wedge the AXI bus intermittently
-+	 * (UART/printk froze mid-line at ~2.23 s on this board).
-+	 */
-+	if (!pcie->is_zx279132) {
-+		if (pcie->phy_rst) {
-+			ret = reset_control_deassert(pcie->phy_rst);
-+			if (ret) {
-+				clk_disable_unprepare(pcie->ref_clk);
-+				clk_disable_unprepare(pcie->cci_aclk);
-+				clk_disable_unprepare(pcie->pclk);
-+				return ret;
-+			}
++	if (pcie->phy_rst) {
++		ret = reset_control_deassert(pcie->phy_rst);
++		if (ret) {
++			clk_disable_unprepare(pcie->ref_clk);
++			clk_disable_unprepare(pcie->cci_aclk);
++			clk_disable_unprepare(pcie->pclk);
++			return ret;
++		}
++		usleep_range(5000, 6000);
++	} else if (pcie->top_base) {
++		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++		if (!(val & ZX_TOP_PCIE_PHY_RSTN)) {
++			writel(val | ZX_TOP_PCIE_PHY_RSTN,
++			       pcie->top_base + ZX_TOP_RESET_CTRL);
 +			usleep_range(5000, 6000);
-+		} else if (pcie->top_base) {
-+			val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+			if (!(val & ZX_TOP_PCIE_PHY_RSTN)) {
-+				writel(val | ZX_TOP_PCIE_PHY_RSTN,
-+				       pcie->top_base + ZX_TOP_RESET_CTRL);
-+				usleep_range(5000, 6000);
-+			}
 +		}
 +	}
 +
@@ -691,31 +644,6 @@ Wi-Fi-populated board device trees.
 +					  unsigned int high_ms)
 +{
 +	u32 val;
-+
-+	/*
-+	 * ZX279132: the DT reset is a shared reset.  Calling
-+	 * reset_control_assert() before its shared refcount has ever been
-+	 * deasserted only triggers a WARN and does not drive the PHY reset
-+	 * line low, so the 50 ms low phase was a no-op in the first cold-boot
-+	 * test.  Drive TOPCRM + 0x60 BIT(6) directly for a real pulse.
-+	 */
-+	if (pcie->is_zx279132 && pcie->top_base) {
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		writel(val & ~ZX_TOP_PCIE_PHY_RSTN,
-+		       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		if (low_ms)
-+			msleep(low_ms);
-+		else
-+			usleep_range(500, 600);
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		writel(val | ZX_TOP_PCIE_PHY_RSTN,
-+		       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		if (high_ms)
-+			msleep(high_ms);
-+		else
-+			usleep_range(500, 600);
-+		return;
-+	}
 +
 +	if (pcie->phy_rst) {
 +		reset_control_assert(pcie->phy_rst);
@@ -750,169 +678,119 @@ Wi-Fi-populated board device trees.
 +
 +static void zx279132_pcie_serdes_init_locked(struct zx279133_pcie *pcie)
 +{
-+	u32 val, cal1 = 0, cal2 = 0, phy0;
-+	u32 top_clk = 0, top_rst = 0, sys_p0 = 0, sys_p1 = 0, sys_p2 = 0;
-+	u32 app_ctrl = 0;
-+	void __iomem *csr1, *csr2;
++	u32 val, base_val, phy3c, phy1dc = 0;
 +	size_t i;
-+	int attempt;
++	int ret;
 +
-+	/* Issue #49 access-order redline: clocks are already enabled by
-+	 * enable_clks_and_release_reset(); release PHY reset and wait 5-6 ms
-+	 * (OEM usleep_range(5000,6000)) before reading PHY/CSR/DBI. */
++	/*
++	 * 1. Select the 25 MHz crystal oscillator for PCIe SerDes refclk
++	 *    (TOPCRM + 0x10 BIT(0) = 0), program PCIe AXI bridge attributes
++	 *    (SYSCTRL + 0x50/0x54 = 0xaa), and enable CCI-400 coherency
++	 *    (SYSCTRL + 0x78/0x7c |= 0x00200020) when dma-coherent is active
++	 *    (omitted by third-party U-Boot builds such as Syzygy M6).
++	 *
++	 *    Access-order redline: NEVER read/write PCIe CSR (0x15200000/2000/
++	 *    4000) or DBI before BOTH TOPCRM + 0x60 BIT(6) and SYSCTRL +
++	 *    0x40/0x48/0x4c BIT(0) have been released and the shared PHY PLL
++	 *    has locked; premature CSR/DBI accesses stall the AXI bus on cold
++	 *    boot.
++	 */
 +	if (pcie->top_base) {
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		if (!(val & ZX_TOP_PCIE_PHY_RSTN))
-+			writel(val | ZX_TOP_PCIE_PHY_RSTN,
-+			       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		usleep_range(5000, 6000);
-+		top_clk = readl(pcie->top_base + ZX_TOP_CLK_GATE3);
-+		top_rst = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++		val = readl(pcie->top_base + ZX_TOP_PCIE_REF_MUX);
++		if (val & ZX_TOP_PCIE_REF_MUX_PLL)
++			writel(val & ~ZX_TOP_PCIE_REF_MUX_PLL,
++			       pcie->top_base + ZX_TOP_PCIE_REF_MUX);
 +	}
 +	if (pcie->sys_base) {
-+		sys_p0 = readl(pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		sys_p2 = readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		sys_p1 = readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+	}
-+	if (pcie->csr_base)
-+		app_ctrl = readl(pcie->csr_base + ZX_PCIE_CSR_APP_CTRL);
-+	dev_info(pcie->pci.dev,
-+		 "ZX132DBG entry topclk3=0x%08x toprst=0x%08x sys40=0x%08x sys48=0x%08x sys4c=0x%08x app_ctrl=0x%08x\n",
-+		 top_clk, top_rst, sys_p0, sys_p2, sys_p1, app_ctrl);
-+
-+	phy0 = readl(pcie->phy_base + 0x000);
-+	dev_info(pcie->pci.dev, "ZX132DBG warmcheck phy0=0x%08x\n", phy0);
-+	if ((phy0 & 0x7ff80000U) == 0x7ff80000U) {
-+		dev_info(pcie->pci.dev, "ZX132DBG warm-boot skip calibration\n");
-+		goto done;
-+	}
-+
-+	if (pcie->top_base) {
-+		dev_info(pcie->pci.dev, "ZX132DBG reset pulse begin\n");
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		writel(val & ~ZX_TOP_PCIE_PHY_RSTN,
-+		       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		dev_info(pcie->pci.dev, "ZX132DBG reset low written readback=0x%08x\n",
-+			 readl(pcie->top_base + ZX_TOP_RESET_CTRL));
-+		msleep(50);
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		writel(val | ZX_TOP_PCIE_PHY_RSTN,
-+		       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		dev_info(pcie->pci.dev, "ZX132DBG reset high written readback=0x%08x\n",
-+			 readl(pcie->top_base + ZX_TOP_RESET_CTRL));
-+		msleep(50);
-+		dev_info(pcie->pci.dev, "ZX132DBG reset pulse done\n");
-+	}
-+
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 table begin\n");
-+	for (i = 0; i < ARRAY_SIZE(zx132_phy0_init_seq); i++)
-+		writel(zx132_phy0_init_seq[i].val,
-+		       pcie->phy_base + zx132_phy0_init_seq[i].off);
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 table done\n");
-+
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage1 begin\n");
-+	val = readl(pcie->phy_base + 0x000);
-+	writel(val & 0xd1ffffffU, pcie->phy_base + 0x000);
-+	usleep_range(5000, 6000);
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage2 begin\n");
-+	val = readl(pcie->phy_base + 0x000);
-+	writel(val | 0x0e000000U, pcie->phy_base + 0x000);
-+	usleep_range(5000, 6000);
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage3 begin\n");
-+	val = readl(pcie->phy_base + 0x000);
-+	writel(val | 0x20000000U, pcie->phy_base + 0x000);
-+	usleep_range(5000, 6000);
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL done\n");
-+
-+	dev_info(pcie->pci.dev, "ZX132DBG PHY12 begin\n");
-+	csr1 = ioremap(0x15204000, 0x2000);
-+	csr2 = ioremap(0x15202000, 0x2000);
-+
-+	for (attempt = 0; attempt < 2; attempt++) {
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pre begin\n",
-+			 attempt);
-+		for (i = 0; i < ARRAY_SIZE(zx132_phy12_pre_seq); i++)
-+			writel(zx132_phy12_pre_seq[i].val,
-+			       pcie->phy_base + zx132_phy12_pre_seq[i].off);
-+		if (attempt == 0) {
-+			writel(0x00000000, pcie->phy_base + 0x0f0);
-+			writel(0x00000000, pcie->phy_base + 0x0f4);
-+		} else {
-+			writel(0x0e989800, pcie->phy_base + 0x0f0);
-+			writel(0x0000000e, pcie->phy_base + 0x0f4);
++		writel(ZX132_SYS_AXI_CFG_VAL,
++		       pcie->sys_base + ZX132_SYS_AXI_CFG0);
++		writel(ZX132_SYS_AXI_CFG_VAL,
++		       pcie->sys_base + ZX132_SYS_AXI_CFG1);
++		if (of_dma_is_coherent(pcie->pci.dev->of_node)) {
++			val = readl(pcie->sys_base + ZX132_SYS_CCI_COH0);
++			writel(val | ZX132_SYS_CCI_COH_ENABLE,
++			       pcie->sys_base + ZX132_SYS_CCI_COH0);
++			val = readl(pcie->sys_base + ZX132_SYS_CCI_COH1);
++			writel(val | ZX132_SYS_CCI_COH_ENABLE,
++			       pcie->sys_base + ZX132_SYS_CCI_COH1);
 +		}
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d post begin\n",
-+			 attempt);
-+		for (i = 0; i < ARRAY_SIZE(zx132_phy12_post_seq); i++)
-+			writel(zx132_phy12_post_seq[i].val,
-+			       pcie->phy_base + zx132_phy12_post_seq[i].off);
-+
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pll1 begin\n",
-+			 attempt);
-+		val = readl(pcie->phy_base + 0x000);
-+		writel(val | 0x40000000U, pcie->phy_base + 0x000);
-+		val = readl(pcie->phy_base + 0x0cc);
-+		writel(val | 0x00100000U, pcie->phy_base + 0x0cc);
-+		val = readl(pcie->phy_base + 0x000);
-+		writel(val & 0xee07ffffU, pcie->phy_base + 0x000);
-+		usleep_range(5000, 6000);
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pll2 begin\n",
-+			 attempt);
-+		val = readl(pcie->phy_base + 0x000);
-+		writel(val | 0x01f80000U, pcie->phy_base + 0x000);
-+		usleep_range(5000, 6000);
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pll3 begin\n",
-+			 attempt);
-+		val = readl(pcie->phy_base + 0x000);
-+		writel(val | 0x10000000U, pcie->phy_base + 0x000);
-+		usleep_range(5000, 6000);
-+
-+		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d read cal regs\n",
-+			 attempt);
-+		cal1 = csr1 ? readl(csr1 + 0x10d0) : 0;
-+		cal2 = csr2 ? readl(csr2 + 0x10d0) : 0;
-+		dev_info(pcie->pci.dev,
-+			 "ZX132DBG PHY cal attempt %d csr1+10d0=0x%08x csr2+10d0=0x%08x\n",
-+			 attempt, cal1, cal2);
-+		if (((cal1 | cal2) & BIT(14)) == 0)
-+			break;
 +	}
-+	if (csr1)
-+		iounmap(csr1);
-+	if (csr2)
-+		iounmap(csr2);
 +
-+	dev_info(pcie->pci.dev, "ZX132DBG cal loop done, msleep250 begin\n");
-+	msleep(250);
-+	dev_info(pcie->pci.dev, "ZX132DBG msleep250 done, PERST assert begin\n");
++	/*
++	 * 2. Pulse shared PCIe PHY reset (TOPCRM + 0x60 BIT(6): 10 ms low ->
++	 *    10 ms high) before resetting individual controllers or writing
++	 *    SerDes tuning registers.
++	 */
++	zx279133_pcie_phy_reset_pulse(pcie, 10, 10);
++
++	/*
++	 * 3. Pulse all three RC reset/PERST# lines (SYSCTRL + 0x40/0x48/0x4c
++	 *    BIT(0): 10 ms low -> 10 ms high) so controllers exit hardware
++	 *    reset BEFORE PHY lock, CSR reads, and DBI setup.
++	 */
 +	if (pcie->sys_base) {
-+		dev_info(pcie->pci.dev, "ZX132DBG perst0 read begin\n");
-+		val = readl(pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst0 before=0x%08x\n", val);
-+		writel(val & ~ZX_SYS_PERST_RELEASE,
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst0 done\n");
-+
-+		dev_info(pcie->pci.dev, "ZX132DBG perst2 read begin\n");
-+		val = readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst2 before=0x%08x\n", val);
-+		writel(val & ~ZX_SYS_PERST_RELEASE,
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst2 done\n");
-+
-+		dev_info(pcie->pci.dev, "ZX132DBG perst1 read begin\n");
-+		val = readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst1 before=0x%08x\n", val);
-+		writel(val & ~ZX_SYS_PERST_RELEASE,
++		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		dev_info(pcie->pci.dev, "ZX132DBG perst1 done\n");
-+	}
-+	dev_info(pcie->pci.dev, "ZX132DBG PERST assert done\n");
++		msleep(10);
 +
-+done:
-+	dev_info(pcie->pci.dev,
-+		 "ZX132DBG finish cal1=0x%08x cal2=0x%08x (no further PHY reads)\n",
-+		 cal1, cal2);
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) |
++		       ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) |
++		       ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) |
++		       ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		msleep(10);
++	}
++
++	/*
++	 * 4. Hold PHY0 + PHY1/2 PLL and lane resets low (clear bits [29:19]),
++	 *    program the unified 46-entry SerDes calibration table, then
++	 *    release in three stages: BIT(30) -> BIT(30:28) -> BIT(30:19).
++	 */
++	val = readl(pcie->phy_base + 0x000) & 0xc007ffffU;
++	writel(val, pcie->phy_base + 0x000);
++	usleep_range(1000, 1500);
++
++	for (i = 0; i < ARRAY_SIZE(zx132_phy_init_seq); i++)
++		writel(zx132_phy_init_seq[i].val,
++		       pcie->phy_base + zx132_phy_init_seq[i].off);
++
++	base_val = readl(pcie->phy_base + 0x000);
++	writel(base_val | 0x40000000U, pcie->phy_base + 0x000);
++	usleep_range(1000, 1500);
++	writel(base_val | 0x70000000U, pcie->phy_base + 0x000);
++	usleep_range(2000, 2500);
++	writel(base_val | 0x7ff80000U, pcie->phy_base + 0x000);
++	msleep(10);
++
++	/*
++	 * 5. Poll PHY + 0x1dc BIT(6) == 1 entirely inside the PHY MMIO block
++	 *    (never probing disabled RC CSRs).
++	 */
++	ret = readl_poll_timeout(pcie->phy_base + ZX132_PHY_STS12, phy1dc,
++				 !!(phy1dc & ZX132_PHY_STS12_PLL_READY),
++				 1000, 50000);
++	val = readl(pcie->phy_base + 0x000);
++	phy3c = readl(pcie->phy_base + ZX132_PHY_STS0);
++	if (ret)
++		dev_warn(pcie->pci.dev,
++			 "ZX279132 PCIe PHY ready timeout (phy0=0x%08x phy3c=0x%08x phy1dc=0x%08x)\n",
++			 val, phy3c, phy1dc);
++	else
++		dev_info(pcie->pci.dev,
++			 "ZX279132 PCIe PHY ready (phy0=0x%08x phy3c=0x%08x phy1dc=0x%08x)\n",
++			 val, phy3c, phy1dc);
++
 +	zx279133_phy_cold_boot = true;
 +	zx279133_phy_initialized = true;
 +}
@@ -1182,14 +1060,12 @@ Wi-Fi-populated board device trees.
 +	zx279133_pcie_serdes_init_once(pcie);
 +
 +	if (pcie->is_zx279132) {
-+		dev_info(pcie->pci.dev, "ZX279132 host_init: serdes done\n");
 +		/* Unmask per-RC CSR wrapper interrupt channels on cold boot */
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN0);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN1);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN2);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN3);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN4);
-+		dev_info(pcie->pci.dev, "ZX279132 host_init: csr int-en done\n");
 +	}
 +
 +	if (pci->max_link_speed < 1 &&
@@ -1199,30 +1075,20 @@ Wi-Fi-populated board device trees.
 +		pci->max_link_speed = target_speed;
 +
 +	if (pcie->is_zx279132 || pci->max_link_speed >= 3) {
-+		if (pcie->is_zx279132)
-+			dev_info(pcie->pci.dev, "ZX279132 host_init: dbi force begin\n");
 +		dw_pcie_dbi_ro_wr_en(pci);
 +		dw_pcie_writel_dbi(pci, PCIE_PORT_FORCE, ZX132_PORT_FORCE_VAL);
 +		val = dw_pcie_readl_dbi(pci, GEN3_EQ_CONTROL_OFF);
 +		val = (val & ~ZX132_GEN3_EQ_PSET_MASK) | ZX132_GEN3_EQ_PSET_VAL;
 +		dw_pcie_writel_dbi(pci, GEN3_EQ_CONTROL_OFF, val);
 +		dw_pcie_dbi_ro_wr_dis(pci);
-+		if (pcie->is_zx279132)
-+			dev_info(pcie->pci.dev, "ZX279132 host_init: dbi force done\n");
 +	}
 +
 +	zx279133_pcie_program_spimode(pcie);
-+	if (pcie->is_zx279132)
-+		dev_info(pcie->pci.dev, "ZX279132 host_init: spimode done\n");
 +	zx279133_pcie_program_msi_hw(pcie);
-+	if (pcie->is_zx279132)
-+		dev_info(pcie->pci.dev, "ZX279132 host_init: msi done\n");
 +
 +	/* Root Port itself uses GIC INTx/linkdown SPIs; keep MSI vectors for EP */
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSI);
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSIX);
-+	if (pcie->is_zx279132)
-+		dev_info(pcie->pci.dev, "ZX279132 host_init: done\n");
 +	return 0;
 +}
 +
