@@ -897,7 +897,7 @@ Wi-Fi-populated board device trees.
 +	zx279133_phy_initialized = true;
 +}
 +
-++static void zx279133_pcie_serdes_init_once(struct zx279133_pcie *pcie)
++static void zx279133_pcie_serdes_init_once(struct zx279133_pcie *pcie)
 +{
 +	const struct zx_serdes_reg *tbl;
 +	size_t tbl_len, i;
