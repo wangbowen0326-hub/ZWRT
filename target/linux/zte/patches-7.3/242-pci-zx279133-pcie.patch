@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1382 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -578,9 +578,11 @@ Wi-Fi-populated board device trees.
 +
 +/*
 + * Access-order redline: TOP_CRM + 0x3c BIT(0)|BIT(1) clocks MUST be enabled
-+ * and TOP_CRM + 0x60 BIT(6) PHY reset MUST be released BEFORE any MMIO read
-+ * to PCIe PHY (0x15206000/0x15204000), CSR, or DBI, otherwise unpowered AXI
-+ * transactions hang the bus on cold boot.
++ * before any MMIO read to PCIe PHY/CSR/DBI. On ZX279132 the shared PHY
++ * reset MUST stay asserted until zx279132_pcie_serdes_init_locked() runs
++ * the full OEM reset/calibration sequence; releasing it here (before the
++ * TOPCRM refclk mux and SYSCTRL AXI bridge setup) can wedge the AXI fabric
++ * on cold boot even while the CPU is only printing PCIe ranges.
 + */
 +static int zx279133_pcie_enable_clks_and_release_reset(struct zx279133_pcie *pcie)
 +{
@@ -616,21 +618,31 @@ Wi-Fi-populated board device trees.
 +		}
 +	}
 +
-+	if (pcie->phy_rst) {
-+		ret = reset_control_deassert(pcie->phy_rst);
-+		if (ret) {
-+			clk_disable_unprepare(pcie->ref_clk);
-+			clk_disable_unprepare(pcie->cci_aclk);
-+			clk_disable_unprepare(pcie->pclk);
-+			return ret;
-+		}
-+		usleep_range(5000, 6000);
-+	} else if (pcie->top_base) {
-+		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
-+		if (!(val & ZX_TOP_PCIE_PHY_RSTN)) {
-+			writel(val | ZX_TOP_PCIE_PHY_RSTN,
-+			       pcie->top_base + ZX_TOP_RESET_CTRL);
++	/*
++	 * ZX279132 cold boot: keep the shared PCIe PHY reset asserted here.
++	 * The reset is asserted/deasserted with the OEM sequence together with
++	 * TOPCRM refclk mux, SYSCTRL AXI attributes and SerDes calibration in
++	 * zx279132_pcie_serdes_init_locked().  Releasing it in probe before
++	 * dw_pcie_host_init() was observed to wedge the AXI bus intermittently
++	 * (UART/printk froze mid-line at ~2.23 s on this board).
++	 */
++	if (!pcie->is_zx279132) {
++		if (pcie->phy_rst) {
++			ret = reset_control_deassert(pcie->phy_rst);
++			if (ret) {
++				clk_disable_unprepare(pcie->ref_clk);
++				clk_disable_unprepare(pcie->cci_aclk);
++				clk_disable_unprepare(pcie->pclk);
++				return ret;
++			}
 +			usleep_range(5000, 6000);
++		} else if (pcie->top_base) {
++			val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++			if (!(val & ZX_TOP_PCIE_PHY_RSTN)) {
++				writel(val | ZX_TOP_PCIE_PHY_RSTN,
++				       pcie->top_base + ZX_TOP_RESET_CTRL);
++				usleep_range(5000, 6000);
++			}
 +		}
 +	}
 +
@@ -717,15 +729,17 @@ Wi-Fi-populated board device trees.
 +	}
 +
 +	/*
-+	 * 2. Pulse shared PCIe PHY reset (TOPCRM + 0x60 BIT(6): 10 ms low ->
-+	 *    10 ms high) before resetting individual controllers or writing
-+	 *    SerDes tuning registers.
++	 * 2. Pulse shared PCIe PHY reset (TOPCRM + 0x60 BIT(6): 50 ms low ->
++	 *    50 ms high), then wait 250 ms for the PHY supply/PLL to settle
++	 *    BEFORE any PHY register access.  The shorter 10 ms/10 ms pulse
++	 *    reproduced intermittent cold-boot AXI hangs.
 +	 */
-+	zx279133_pcie_phy_reset_pulse(pcie, 10, 10);
++	zx279133_pcie_phy_reset_pulse(pcie, 50, 50);
++	msleep(250);
 +
 +	/*
 +	 * 3. Pulse all three RC reset/PERST# lines (SYSCTRL + 0x40/0x48/0x4c
-+	 *    BIT(0): 10 ms low -> 10 ms high) so controllers exit hardware
++	 *    BIT(0): 50 ms low -> 50 ms high) so controllers exit hardware
 +	 *    reset BEFORE PHY lock, CSR reads, and DBI setup.
 +	 */
 +	if (pcie->sys_base) {
@@ -738,7 +752,7 @@ Wi-Fi-populated board device trees.
 +		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
 +		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
++		msleep(50);
 +
 +		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) |
 +		       ZX_SYS_PERST_RELEASE,
@@ -749,7 +763,7 @@ Wi-Fi-populated board device trees.
 +		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) |
 +		       ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
++		msleep(50);
 +	}
 +
 +	/*
@@ -790,6 +804,9 @@ Wi-Fi-populated board device trees.
 +		dev_info(pcie->pci.dev,
 +			 "ZX279132 PCIe PHY ready (phy0=0x%08x phy3c=0x%08x phy1dc=0x%08x)\n",
 +			 val, phy3c, phy1dc);
++
++	/* Let the RC clock/DBI domain settle before DWC touches CSR/DBI. */
++	msleep(50);
 +
 +	zx279133_phy_cold_boot = true;
 +	zx279133_phy_initialized = true;
