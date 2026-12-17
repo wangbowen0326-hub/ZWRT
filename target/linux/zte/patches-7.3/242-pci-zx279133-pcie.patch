@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1382 @@
+@@ -0,0 +1,1438 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -565,11 +565,18 @@ Wi-Fi-populated board device trees.
 +static void zx279133_pcie_power_disable(void *data)
 +{
 +	struct zx279133_pcie *pcie = data;
++	u32 val;
 +
 +	if (!pcie->hw_powered)
 +		return;
 +
-+	reset_control_assert(pcie->phy_rst);
++	if (pcie->is_zx279132 && pcie->top_base) {
++		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++		writel(val & ~ZX_TOP_PCIE_PHY_RSTN,
++		       pcie->top_base + ZX_TOP_RESET_CTRL);
++	} else {
++		reset_control_assert(pcie->phy_rst);
++	}
 +	clk_disable_unprepare(pcie->ref_clk);
 +	clk_disable_unprepare(pcie->cci_aclk);
 +	clk_disable_unprepare(pcie->pclk);
@@ -656,6 +663,31 @@ Wi-Fi-populated board device trees.
 +					  unsigned int high_ms)
 +{
 +	u32 val;
++
++	/*
++	 * ZX279132: the DT reset is a shared reset.  Calling
++	 * reset_control_assert() before its shared refcount has ever been
++	 * deasserted only triggers a WARN and does not drive the PHY reset
++	 * line low, so the 50 ms low phase was a no-op in the first cold-boot
++	 * test.  Drive TOPCRM + 0x60 BIT(6) directly for a real pulse.
++	 */
++	if (pcie->is_zx279132 && pcie->top_base) {
++		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++		writel(val & ~ZX_TOP_PCIE_PHY_RSTN,
++		       pcie->top_base + ZX_TOP_RESET_CTRL);
++		if (low_ms)
++			msleep(low_ms);
++		else
++			usleep_range(500, 600);
++		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
++		writel(val | ZX_TOP_PCIE_PHY_RSTN,
++		       pcie->top_base + ZX_TOP_RESET_CTRL);
++		if (high_ms)
++			msleep(high_ms);
++		else
++			usleep_range(500, 600);
++		return;
++	}
 +
 +	if (pcie->phy_rst) {
 +		reset_control_assert(pcie->phy_rst);
@@ -1077,12 +1109,14 @@ Wi-Fi-populated board device trees.
 +	zx279133_pcie_serdes_init_once(pcie);
 +
 +	if (pcie->is_zx279132) {
++		dev_info(pcie->pci.dev, "ZX279132 host_init: serdes done\n");
 +		/* Unmask per-RC CSR wrapper interrupt channels on cold boot */
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN0);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN1);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN2);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN3);
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN4);
++		dev_info(pcie->pci.dev, "ZX279132 host_init: csr int-en done\n");
 +	}
 +
 +	if (pci->max_link_speed < 1 &&
@@ -1092,20 +1126,30 @@ Wi-Fi-populated board device trees.
 +		pci->max_link_speed = target_speed;
 +
 +	if (pcie->is_zx279132 || pci->max_link_speed >= 3) {
++		if (pcie->is_zx279132)
++			dev_info(pcie->pci.dev, "ZX279132 host_init: dbi force begin\n");
 +		dw_pcie_dbi_ro_wr_en(pci);
 +		dw_pcie_writel_dbi(pci, PCIE_PORT_FORCE, ZX132_PORT_FORCE_VAL);
 +		val = dw_pcie_readl_dbi(pci, GEN3_EQ_CONTROL_OFF);
 +		val = (val & ~ZX132_GEN3_EQ_PSET_MASK) | ZX132_GEN3_EQ_PSET_VAL;
 +		dw_pcie_writel_dbi(pci, GEN3_EQ_CONTROL_OFF, val);
 +		dw_pcie_dbi_ro_wr_dis(pci);
++		if (pcie->is_zx279132)
++			dev_info(pcie->pci.dev, "ZX279132 host_init: dbi force done\n");
 +	}
 +
 +	zx279133_pcie_program_spimode(pcie);
++	if (pcie->is_zx279132)
++		dev_info(pcie->pci.dev, "ZX279132 host_init: spimode done\n");
 +	zx279133_pcie_program_msi_hw(pcie);
++	if (pcie->is_zx279132)
++		dev_info(pcie->pci.dev, "ZX279132 host_init: msi done\n");
 +
 +	/* Root Port itself uses GIC INTx/linkdown SPIs; keep MSI vectors for EP */
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSI);
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSIX);
++	if (pcie->is_zx279132)
++		dev_info(pcie->pci.dev, "ZX279132 host_init: done\n");
 +	return 0;
 +}
 +
