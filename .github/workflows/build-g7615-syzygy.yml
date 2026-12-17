@@ -28,7 +28,7 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          repository: fxfall/ZWRT
+          repository: ${{ github.repository }}
           ref: ${{ inputs.ref }}
           fetch-depth: 1
 
