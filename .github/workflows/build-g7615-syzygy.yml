@@ -87,8 +87,11 @@ jobs:
           with tarfile.open(su) as t:
               names = t.getnames()
               print('tar entries:', names[:12])
-              kernel_name = [n for n in names if n.endswith('/kernel')][0]
-              rootfs_name = [n for n in names if n.endswith('/rootfs')][0]
+              kernel_name = next(n for n in names if n.endswith('/kernel'))
+              root_names = [n for n in names if n.endswith('/root') or n.endswith('/rootfs')]
+              assert root_names, f'no root/rootfs member in {names}'
+              rootfs_name = root_names[0]
+              print('kernel member:', kernel_name, 'rootfs member:', rootfs_name)
               k = t.extractfile(kernel_name).read()
               r = t.extractfile(rootfs_name).read(16)
               print('kernel bytes:', len(k), 'magic:', k[:4].hex())
