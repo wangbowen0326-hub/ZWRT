@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1493 @@
+@@ -0,0 +1,1499 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -752,19 +752,20 @@ Wi-Fi-populated board device trees.
 +{
 +	u32 val, cal1 = 0, cal2 = 0, phy0;
 +	u32 top_clk = 0, top_rst = 0, sys_p0 = 0, sys_p1 = 0, sys_p2 = 0;
++	u32 app_ctrl = 0;
 +	void __iomem *csr1, *csr2;
 +	size_t i;
 +	int attempt;
 +
 +	/* Issue #49 access-order redline: clocks are already enabled by
-+	 * enable_clks_and_release_reset(); release PHY reset and wait 5 ms
-+	 * before reading PHY/CSR/DBI. */
++	 * enable_clks_and_release_reset(); release PHY reset and wait 5-6 ms
++	 * (OEM usleep_range(5000,6000)) before reading PHY/CSR/DBI. */
 +	if (pcie->top_base) {
 +		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
 +		if (!(val & ZX_TOP_PCIE_PHY_RSTN))
 +			writel(val | ZX_TOP_PCIE_PHY_RSTN,
 +			       pcie->top_base + ZX_TOP_RESET_CTRL);
-+		mdelay(5);
++		usleep_range(5000, 6000);
 +		top_clk = readl(pcie->top_base + ZX_TOP_CLK_GATE3);
 +		top_rst = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
 +	}
@@ -773,9 +774,11 @@ Wi-Fi-populated board device trees.
 +		sys_p2 = readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
 +		sys_p1 = readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST);
 +	}
++	if (pcie->csr_base)
++		app_ctrl = readl(pcie->csr_base + ZX_PCIE_CSR_APP_CTRL);
 +	dev_info(pcie->pci.dev,
-+		 "ZX132DBG entry topclk3=0x%08x toprst=0x%08x sys40=0x%08x sys48=0x%08x sys4c=0x%08x\n",
-+		 top_clk, top_rst, sys_p0, sys_p2, sys_p1);
++		 "ZX132DBG entry topclk3=0x%08x toprst=0x%08x sys40=0x%08x sys48=0x%08x sys4c=0x%08x app_ctrl=0x%08x\n",
++		 top_clk, top_rst, sys_p0, sys_p2, sys_p1, app_ctrl);
 +
 +	phy0 = readl(pcie->phy_base + 0x000);
 +	dev_info(pcie->pci.dev, "ZX132DBG warmcheck phy0=0x%08x\n", phy0);
@@ -791,13 +794,13 @@ Wi-Fi-populated board device trees.
 +		       pcie->top_base + ZX_TOP_RESET_CTRL);
 +		dev_info(pcie->pci.dev, "ZX132DBG reset low written readback=0x%08x\n",
 +			 readl(pcie->top_base + ZX_TOP_RESET_CTRL));
-+		mdelay(50);
++		msleep(50);
 +		val = readl(pcie->top_base + ZX_TOP_RESET_CTRL);
 +		writel(val | ZX_TOP_PCIE_PHY_RSTN,
 +		       pcie->top_base + ZX_TOP_RESET_CTRL);
 +		dev_info(pcie->pci.dev, "ZX132DBG reset high written readback=0x%08x\n",
 +			 readl(pcie->top_base + ZX_TOP_RESET_CTRL));
-+		mdelay(50);
++		msleep(50);
 +		dev_info(pcie->pci.dev, "ZX132DBG reset pulse done\n");
 +	}
 +
@@ -810,15 +813,15 @@ Wi-Fi-populated board device trees.
 +	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage1 begin\n");
 +	val = readl(pcie->phy_base + 0x000);
 +	writel(val & 0xd1ffffffU, pcie->phy_base + 0x000);
-+	mdelay(5);
++	usleep_range(5000, 6000);
 +	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage2 begin\n");
 +	val = readl(pcie->phy_base + 0x000);
 +	writel(val | 0x0e000000U, pcie->phy_base + 0x000);
-+	mdelay(5);
++	usleep_range(5000, 6000);
 +	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL stage3 begin\n");
 +	val = readl(pcie->phy_base + 0x000);
 +	writel(val | 0x20000000U, pcie->phy_base + 0x000);
-+	mdelay(5);
++	usleep_range(5000, 6000);
 +	dev_info(pcie->pci.dev, "ZX132DBG PHY0 PLL done\n");
 +
 +	dev_info(pcie->pci.dev, "ZX132DBG PHY12 begin\n");
@@ -852,17 +855,17 @@ Wi-Fi-populated board device trees.
 +		writel(val | 0x00100000U, pcie->phy_base + 0x0cc);
 +		val = readl(pcie->phy_base + 0x000);
 +		writel(val & 0xee07ffffU, pcie->phy_base + 0x000);
-+		mdelay(5);
++		usleep_range(5000, 6000);
 +		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pll2 begin\n",
 +			 attempt);
 +		val = readl(pcie->phy_base + 0x000);
 +		writel(val | 0x01f80000U, pcie->phy_base + 0x000);
-+		mdelay(5);
++		usleep_range(5000, 6000);
 +		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d pll3 begin\n",
 +			 attempt);
 +		val = readl(pcie->phy_base + 0x000);
 +		writel(val | 0x10000000U, pcie->phy_base + 0x000);
-+		mdelay(5);
++		usleep_range(5000, 6000);
 +
 +		dev_info(pcie->pci.dev, "ZX132DBG PHY12 attempt %d read cal regs\n",
 +			 attempt);
@@ -879,22 +882,25 @@ Wi-Fi-populated board device trees.
 +	if (csr2)
 +		iounmap(csr2);
 +
-+	dev_info(pcie->pci.dev, "ZX132DBG cal loop done, mdelay250 begin\n");
-+	mdelay(250);
-+	dev_info(pcie->pci.dev, "ZX132DBG mdelay250 done, PERST assert begin\n");
++	dev_info(pcie->pci.dev, "ZX132DBG cal loop done, msleep250 begin\n");
++	msleep(250);
++	dev_info(pcie->pci.dev, "ZX132DBG msleep250 done, PERST assert begin\n");
 +	if (pcie->sys_base) {
++		dev_info(pcie->pci.dev, "ZX132DBG perst0 read begin\n");
 +		val = readl(pcie->sys_base + ZX_SYS_PCIE0_PERST);
 +		dev_info(pcie->pci.dev, "ZX132DBG perst0 before=0x%08x\n", val);
 +		writel(val & ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
 +		dev_info(pcie->pci.dev, "ZX132DBG perst0 done\n");
 +
++		dev_info(pcie->pci.dev, "ZX132DBG perst2 read begin\n");
 +		val = readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
 +		dev_info(pcie->pci.dev, "ZX132DBG perst2 before=0x%08x\n", val);
 +		writel(val & ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
 +		dev_info(pcie->pci.dev, "ZX132DBG perst2 done\n");
 +
++		dev_info(pcie->pci.dev, "ZX132DBG perst1 read begin\n");
 +		val = readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST);
 +		dev_info(pcie->pci.dev, "ZX132DBG perst1 before=0x%08x\n", val);
 +		writel(val & ~ZX_SYS_PERST_RELEASE,
