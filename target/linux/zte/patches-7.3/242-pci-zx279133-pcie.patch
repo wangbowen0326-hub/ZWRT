@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1409 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -695,6 +695,9 @@ Wi-Fi-populated board device trees.
 +	 *    has locked; premature CSR/DBI accesses stall the AXI bus on cold
 +	 *    boot.
 +	 */
++	val = readl(pcie->phy_base + 0x000);
++	dev_info(pcie->pci.dev,
++		 "ZX279132 PHY boot status 0x%08x\n", val);
 +	if (pcie->top_base) {
 +		val = readl(pcie->top_base + ZX_TOP_PCIE_REF_MUX);
 +		if (val & ZX_TOP_PCIE_REF_MUX_PLL)
@@ -716,41 +719,22 @@ Wi-Fi-populated board device trees.
 +		}
 +	}
 +
++	val = readl(pcie->phy_base + 0x000);
++	if ((val & 0x7ff80000U) == 0x7ff80000U) {
++		dev_info(pcie->pci.dev,
++			 "ZX279132 PHY already calibrated, skipping reinit\n");
++		zx279133_phy_cold_boot = false;
++		zx279133_phy_initialized = true;
++		return;
++	}
++
 +	/*
 +	 * 2. Pulse shared PCIe PHY reset (TOPCRM + 0x60 BIT(6): 10 ms low ->
-+	 *    10 ms high) before resetting individual controllers or writing
-+	 *    SerDes tuning registers.
++	 *    10 ms high) before writing SerDes tuning registers. Keep all
++	 *    PERST# lines low across calibration and DBI setup (OEM order);
++	 *    each port's start_link() releases its own PERST# after LTSSM.
 +	 */
 +	zx279133_pcie_phy_reset_pulse(pcie, 10, 10);
-+
-+	/*
-+	 * 3. Pulse all three RC reset/PERST# lines (SYSCTRL + 0x40/0x48/0x4c
-+	 *    BIT(0): 10 ms low -> 10 ms high) so controllers exit hardware
-+	 *    reset BEFORE PHY lock, CSR reads, and DBI setup.
-+	 */
-+	if (pcie->sys_base) {
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
-+
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
-+	}
 +
 +	/*
 +	 * 4. Hold PHY0 + PHY1/2 PLL and lane resets low (clear bits [29:19]),
@@ -790,6 +774,40 @@ Wi-Fi-populated board device trees.
 +		dev_info(pcie->pci.dev,
 +			 "ZX279132 PCIe PHY ready (phy0=0x%08x phy3c=0x%08x phy1dc=0x%08x)\n",
 +			 val, phy3c, phy1dc);
++
++	/*
++	 * 6. OEM order: wait 250 ms for PHY settle, then assert all three
++	 *    PERST# lines low and keep them low across DBI setup. Print a
++	 *    marker around every MMIO access so a bus hang identifies the
++	 *    exact register that triggers it.
++	 */
++	dev_info(pcie->pci.dev, "ZX279132 step6: post-PHY sleep 250ms\n");
++	msleep(250);
++	dev_info(pcie->pci.dev, "ZX279132 step6: sleep done, assert PERST\n");
++	if (pcie->sys_base) {
++		val = readl(pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read sys40=0x%08x\n", val);
++		writel(val & ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: wrote sys40\n");
++		val = readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read sys48=0x%08x\n", val);
++		writel(val & ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: wrote sys48\n");
++		val = readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read sys4c=0x%08x\n", val);
++		writel(val & ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		dev_info(pcie->pci.dev, "ZX279132 step6: wrote sys4c, sleep 10ms\n");
++		msleep(10);
++		dev_info(pcie->pci.dev, "ZX279132 step6: sleep10 done, read csr1008\n");
++		val = readl(pcie->csr_base + ZX_PCIE_CSR_APP_CTRL);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read csr1008=0x%08x\n", val);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read csr1108\n");
++		val = readl(pcie->csr_base + ZX132_PCIE_CSR_APP_STATUS);
++		dev_info(pcie->pci.dev, "ZX279132 step6: read csr1108=0x%08x\n", val);
++	}
 +
 +	zx279133_phy_cold_boot = true;
 +	zx279133_phy_initialized = true;
@@ -1058,15 +1076,27 @@ Wi-Fi-populated board device trees.
 +		return ret;
 +
 +	zx279133_pcie_serdes_init_once(pcie);
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: serdes_init_once done\n");
 +
 +	if (pcie->is_zx279132) {
 +		/* Unmask per-RC CSR wrapper interrupt channels on cold boot */
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write INT_EN0\n");
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN0);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote INT_EN0\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write INT_EN1\n");
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN1);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote INT_EN1\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write INT_EN2\n");
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN2);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote INT_EN2\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write INT_EN3\n");
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN3);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote INT_EN3\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write INT_EN4\n");
 +		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN4);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote INT_EN4\n");
 +	}
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: INT_EN block done\n");
 +
 +	if (pci->max_link_speed < 1 &&
 +	    !of_property_read_u32(pci->dev->of_node, "target-speed",
@@ -1075,20 +1105,34 @@ Wi-Fi-populated board device trees.
 +		pci->max_link_speed = target_speed;
 +
 +	if (pcie->is_zx279132 || pci->max_link_speed >= 3) {
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: DBI ro_wr_en start\n");
 +		dw_pcie_dbi_ro_wr_en(pci);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: DBI ro_wr_en done\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: write PORT_FORCE\n");
 +		dw_pcie_writel_dbi(pci, PCIE_PORT_FORCE, ZX132_PORT_FORCE_VAL);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote PORT_FORCE\n");
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: read GEN3_EQ\n");
 +		val = dw_pcie_readl_dbi(pci, GEN3_EQ_CONTROL_OFF);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: read GEN3_EQ=0x%08x\n", val);
 +		val = (val & ~ZX132_GEN3_EQ_PSET_MASK) | ZX132_GEN3_EQ_PSET_VAL;
 +		dw_pcie_writel_dbi(pci, GEN3_EQ_CONTROL_OFF, val);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: wrote GEN3_EQ\n");
 +		dw_pcie_dbi_ro_wr_dis(pci);
++		dev_info(pcie->pci.dev, "ZX279132 post-step6: DBI block done\n");
 +	}
 +
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: spimode start\n");
 +	zx279133_pcie_program_spimode(pcie);
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: spimode done\n");
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: msi_hw start\n");
 +	zx279133_pcie_program_msi_hw(pcie);
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: msi_hw done\n");
 +
 +	/* Root Port itself uses GIC INTx/linkdown SPIs; keep MSI vectors for EP */
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: remove_cap start\n");
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSI);
 +	dw_pcie_remove_capability(pci, PCI_CAP_ID_MSIX);
++	dev_info(pcie->pci.dev, "ZX279132 post-step6: host_init done\n");
 +	return 0;
 +}
 +
