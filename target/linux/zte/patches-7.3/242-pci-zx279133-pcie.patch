@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1357 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -88,11 +88,6 @@ Wi-Fi-populated board device trees.
 +/* CSR wrapper offsets (APP_OFF = 0x1000) */
 +#define ZX_PCIE_CSR_APP_CTRL		0x1008
 +#define ZX_PCIE_CSR_LTSSM_EN		BIT(11)
-+#define ZX132_PCIE_CSR_INT_EN0		0x1060
-+#define ZX132_PCIE_CSR_INT_EN1		0x106c
-+#define ZX132_PCIE_CSR_INT_EN2		0x1078
-+#define ZX132_PCIE_CSR_INT_EN3		0x1084
-+#define ZX132_PCIE_CSR_INT_EN4		0x108c
 +#define ZX132_PCIE_CSR_LTSSM_ALT	0x10a4
 +#define ZX_PCIE_CSR_PHY_STATUS		0x10cc
 +#define ZX_PCIE_PHY_PLL_LOCK_1L		BIT(14)
@@ -1059,14 +1054,11 @@ Wi-Fi-populated board device trees.
 +
 +	zx279133_pcie_serdes_init_once(pcie);
 +
-+	if (pcie->is_zx279132) {
-+		/* Unmask per-RC CSR wrapper interrupt channels on cold boot */
-+		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN0);
-+		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN1);
-+		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN2);
-+		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN3);
-+		writel(1, pcie->csr_base + ZX132_PCIE_CSR_INT_EN4);
-+	}
++	/*
++	 * Do not write the ZX279132 CSR wrapper INT_EN registers
++	 * (0x1060..0x108c): on G7615 V1 those posted writes stall
++	 * the following first DBI read until the AXI timeout (~1100 s).
++	 */
 +
 +	if (pci->max_link_speed < 1 &&
 +	    !of_property_read_u32(pci->dev->of_node, "target-speed",
