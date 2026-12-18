@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1376 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -695,6 +695,9 @@ Wi-Fi-populated board device trees.
 +	 *    has locked; premature CSR/DBI accesses stall the AXI bus on cold
 +	 *    boot.
 +	 */
++	val = readl(pcie->phy_base + 0x000);
++	dev_info(pcie->pci.dev,
++		 "ZX279132 PHY boot status 0x%08x\n", val);
 +	if (pcie->top_base) {
 +		val = readl(pcie->top_base + ZX_TOP_PCIE_REF_MUX);
 +		if (val & ZX_TOP_PCIE_REF_MUX_PLL)
@@ -716,41 +719,22 @@ Wi-Fi-populated board device trees.
 +		}
 +	}
 +
++	val = readl(pcie->phy_base + 0x000);
++	if ((val & 0x7ff80000U) == 0x7ff80000U) {
++		dev_info(pcie->pci.dev,
++			 "ZX279132 PHY already calibrated, skipping reinit\n");
++		zx279133_phy_cold_boot = false;
++		zx279133_phy_initialized = true;
++		return;
++	}
++
 +	/*
 +	 * 2. Pulse shared PCIe PHY reset (TOPCRM + 0x60 BIT(6): 10 ms low ->
-+	 *    10 ms high) before resetting individual controllers or writing
-+	 *    SerDes tuning registers.
++	 *    10 ms high) before writing SerDes tuning registers. Keep all
++	 *    PERST# lines low across calibration and DBI setup (OEM order);
++	 *    each port's start_link() releases its own PERST# after LTSSM.
 +	 */
 +	zx279133_pcie_phy_reset_pulse(pcie, 10, 10);
-+
-+	/*
-+	 * 3. Pulse all three RC reset/PERST# lines (SYSCTRL + 0x40/0x48/0x4c
-+	 *    BIT(0): 10 ms low -> 10 ms high) so controllers exit hardware
-+	 *    reset BEFORE PHY lock, CSR reads, and DBI setup.
-+	 */
-+	if (pcie->sys_base) {
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
-+		       ~ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
-+
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
-+		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
-+		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) |
-+		       ZX_SYS_PERST_RELEASE,
-+		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
-+		msleep(10);
-+	}
 +
 +	/*
 +	 * 4. Hold PHY0 + PHY1/2 PLL and lane resets low (clear bits [29:19]),
@@ -790,6 +774,33 @@ Wi-Fi-populated board device trees.
 +		dev_info(pcie->pci.dev,
 +			 "ZX279132 PCIe PHY ready (phy0=0x%08x phy3c=0x%08x phy1dc=0x%08x)\n",
 +			 val, phy3c, phy1dc);
++
++	/*
++	 * 6. OEM order: wait 250 ms for PHY settle, then assert all three
++	 *    PERST# lines low and keep them low across DBI setup. The first
++	 *    DBI read happens only after this point; start_link() releases
++	 *    each port's PERST# after lane/speed setup and LTSSM_EN.
++	 */
++	msleep(250);
++	if (pcie->sys_base) {
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
++		       ~ZX_SYS_PERST_RELEASE,
++		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		msleep(10);
++		dev_info(pcie->pci.dev,
++			 "ZX279132 pre-DBI: sys40=0x%08x sys48=0x%08x sys4c=0x%08x csr1008=0x%08x csr1108=0x%08x\n",
++			 readl(pcie->sys_base + ZX_SYS_PCIE0_PERST),
++			 readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST),
++			 readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST),
++			 readl(pcie->csr_base + ZX_PCIE_CSR_APP_CTRL),
++			 readl(pcie->csr_base + ZX132_PCIE_CSR_APP_STATUS));
++	}
 +
 +	zx279133_phy_cold_boot = true;
 +	zx279133_phy_initialized = true;
