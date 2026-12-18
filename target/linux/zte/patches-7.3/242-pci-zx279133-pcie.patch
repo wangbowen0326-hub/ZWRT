@@ -37,7 +37,7 @@ Wi-Fi-populated board device trees.
  # pci_root.c driver but don't support standard ECAM config access.
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-zx279133.c
-@@ -0,0 +1,1365 @@
+@@ -0,0 +1,1422 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * PCIe Root Complex and MSI controller driver for ZTE ZX279133 / ZX279132 SoCs
@@ -646,12 +646,17 @@ Wi-Fi-populated board device trees.
 +	u32 val;
 +
 +	if (pcie->phy_rst) {
++		dev_info(pcie->pci.dev, "ZXTRACE phy_rst_dt assert begin\n");
 +		reset_control_assert(pcie->phy_rst);
++		dev_info(pcie->pci.dev, "ZXTRACE phy_rst_dt assert done\n");
 +		if (low_ms)
 +			msleep(low_ms);
 +		else
 +			usleep_range(500, 600);
++		dev_info(pcie->pci.dev, "ZXTRACE phy_rst_dt low done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE phy_rst_dt deassert begin\n");
 +		reset_control_deassert(pcie->phy_rst);
++		dev_info(pcie->pci.dev, "ZXTRACE phy_rst_dt deassert done\n");
 +		if (high_ms)
 +			msleep(high_ms);
 +		else
@@ -682,6 +687,14 @@ Wi-Fi-populated board device trees.
 +	size_t i;
 +	int ret;
 +
++	dev_info(pcie->pci.dev,
++		 "ZXTRACE entry topclk3=0x%08x toprst=0x%08x sys40=0x%08x sys48=0x%08x sys4c=0x%08x\n",
++		 pcie->top_base ? readl(pcie->top_base + ZX_TOP_CLK_GATE3) : 0,
++		 pcie->top_base ? readl(pcie->top_base + ZX_TOP_RESET_CTRL) : 0,
++		 pcie->sys_base ? readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) : 0,
++		 pcie->sys_base ? readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) : 0,
++		 pcie->sys_base ? readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) : 0);
++
 +	/*
 +	 * 1. Select the 25 MHz crystal oscillator for PCIe SerDes refclk
 +	 *    (TOPCRM + 0x10 BIT(0) = 0), program PCIe AXI bridge attributes
@@ -696,24 +709,39 @@ Wi-Fi-populated board device trees.
 +	 *    boot.
 +	 */
 +	if (pcie->top_base) {
++		dev_info(pcie->pci.dev, "ZXTRACE ref_mux read begin\n");
 +		val = readl(pcie->top_base + ZX_TOP_PCIE_REF_MUX);
-+		if (val & ZX_TOP_PCIE_REF_MUX_PLL)
++		dev_info(pcie->pci.dev, "ZXTRACE ref_mux val=0x%08x\n", val);
++		if (val & ZX_TOP_PCIE_REF_MUX_PLL) {
++			dev_info(pcie->pci.dev, "ZXTRACE ref_mux write begin\n");
 +			writel(val & ~ZX_TOP_PCIE_REF_MUX_PLL,
 +			       pcie->top_base + ZX_TOP_PCIE_REF_MUX);
++			dev_info(pcie->pci.dev, "ZXTRACE ref_mux write done\n");
++		}
++		dev_info(pcie->pci.dev, "ZXTRACE ref_mux done\n");
 +	}
 +	if (pcie->sys_base) {
++		dev_info(pcie->pci.dev, "ZXTRACE axi_cfg0 begin\n");
 +		writel(ZX132_SYS_AXI_CFG_VAL,
 +		       pcie->sys_base + ZX132_SYS_AXI_CFG0);
++		dev_info(pcie->pci.dev, "ZXTRACE axi_cfg0 done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE axi_cfg1 begin\n");
 +		writel(ZX132_SYS_AXI_CFG_VAL,
 +		       pcie->sys_base + ZX132_SYS_AXI_CFG1);
++		dev_info(pcie->pci.dev, "ZXTRACE axi_cfg1 done\n");
 +		if (of_dma_is_coherent(pcie->pci.dev->of_node)) {
++			dev_info(pcie->pci.dev, "ZXTRACE cci0 begin\n");
 +			val = readl(pcie->sys_base + ZX132_SYS_CCI_COH0);
 +			writel(val | ZX132_SYS_CCI_COH_ENABLE,
 +			       pcie->sys_base + ZX132_SYS_CCI_COH0);
++			dev_info(pcie->pci.dev, "ZXTRACE cci0 done\n");
++			dev_info(pcie->pci.dev, "ZXTRACE cci1 begin\n");
 +			val = readl(pcie->sys_base + ZX132_SYS_CCI_COH1);
 +			writel(val | ZX132_SYS_CCI_COH_ENABLE,
 +			       pcie->sys_base + ZX132_SYS_CCI_COH1);
++			dev_info(pcie->pci.dev, "ZXTRACE cci1 done\n");
 +		}
++		dev_info(pcie->pci.dev, "ZXTRACE early_sys done\n");
 +	}
 +
 +	/*
@@ -721,7 +749,9 @@ Wi-Fi-populated board device trees.
 +	 *    10 ms high) before resetting individual controllers or writing
 +	 *    SerDes tuning registers.
 +	 */
++	dev_info(pcie->pci.dev, "ZXTRACE phy_reset_pulse begin\n");
 +	zx279133_pcie_phy_reset_pulse(pcie, 10, 10);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_reset_pulse done\n");
 +
 +	/*
 +	 * 3. Pulse all three RC reset/PERST# lines (SYSCTRL + 0x40/0x48/0x4c
@@ -729,27 +759,41 @@ Wi-Fi-populated board device trees.
 +	 *    reset BEFORE PHY lock, CSR reads, and DBI setup.
 +	 */
 +	if (pcie->sys_base) {
++		dev_info(pcie->pci.dev, "ZXTRACE perst0_low begin\n");
 +		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) &
 +		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst0_low done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE perst2_low begin\n");
 +		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) &
 +		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst2_low done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE perst1_low begin\n");
 +		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) &
 +		       ~ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst1_low done\n");
 +		msleep(10);
++		dev_info(pcie->pci.dev, "ZXTRACE perst low sleep done\n");
 +
++		dev_info(pcie->pci.dev, "ZXTRACE perst0_high begin\n");
 +		writel(readl(pcie->sys_base + ZX_SYS_PCIE0_PERST) |
 +		       ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE0_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst0_high done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE perst2_high begin\n");
 +		writel(readl(pcie->sys_base + ZX_SYS_PCIE_2000_PERST) |
 +		       ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX_SYS_PCIE_2000_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst2_high done\n");
++		dev_info(pcie->pci.dev, "ZXTRACE perst1_high begin\n");
 +		writel(readl(pcie->sys_base + ZX132_SYS_PCIE1_PERST) |
 +		       ZX_SYS_PERST_RELEASE,
 +		       pcie->sys_base + ZX132_SYS_PCIE1_PERST);
++		dev_info(pcie->pci.dev, "ZXTRACE perst1_high done\n");
 +		msleep(10);
++		dev_info(pcie->pci.dev, "ZXTRACE perst high sleep done\n");
 +	}
 +
 +	/*
@@ -757,29 +801,42 @@ Wi-Fi-populated board device trees.
 +	 *    program the unified 46-entry SerDes calibration table, then
 +	 *    release in three stages: BIT(30) -> BIT(30:28) -> BIT(30:19).
 +	 */
++	dev_info(pcie->pci.dev, "ZXTRACE phy_hold_low begin\n");
 +	val = readl(pcie->phy_base + 0x000) & 0xc007ffffU;
 +	writel(val, pcie->phy_base + 0x000);
 +	usleep_range(1000, 1500);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_hold_low done\n");
 +
++	dev_info(pcie->pci.dev, "ZXTRACE phy_table begin\n");
 +	for (i = 0; i < ARRAY_SIZE(zx132_phy_init_seq); i++)
 +		writel(zx132_phy_init_seq[i].val,
 +		       pcie->phy_base + zx132_phy_init_seq[i].off);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_table done\n");
 +
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage1 begin\n");
 +	base_val = readl(pcie->phy_base + 0x000);
 +	writel(base_val | 0x40000000U, pcie->phy_base + 0x000);
 +	usleep_range(1000, 1500);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage1 done\n");
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage2 begin\n");
 +	writel(base_val | 0x70000000U, pcie->phy_base + 0x000);
 +	usleep_range(2000, 2500);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage2 done\n");
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage3 begin\n");
 +	writel(base_val | 0x7ff80000U, pcie->phy_base + 0x000);
 +	msleep(10);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_stage3 done\n");
 +
 +	/*
 +	 * 5. Poll PHY + 0x1dc BIT(6) == 1 entirely inside the PHY MMIO block
 +	 *    (never probing disabled RC CSRs).
 +	 */
++	dev_info(pcie->pci.dev, "ZXTRACE phy_poll begin\n");
 +	ret = readl_poll_timeout(pcie->phy_base + ZX132_PHY_STS12, phy1dc,
 +				 !!(phy1dc & ZX132_PHY_STS12_PLL_READY),
 +				 1000, 50000);
++	dev_info(pcie->pci.dev, "ZXTRACE phy_poll done ret=%d phy1dc=0x%08x\n",
++		 ret, phy1dc);
 +	val = readl(pcie->phy_base + 0x000);
 +	phy3c = readl(pcie->phy_base + ZX132_PHY_STS0);
 +	if (ret)
