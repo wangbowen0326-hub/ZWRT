@@ -1,0 +1,51 @@
+#!/bin/sh /etc/rc.common
+# SPDX-License-Identifier: GPL-2.0-only
+#
+# Pre-stage MT7916 per-unit RF calibration before kmodloader probes mt7915e.
+#
+# START=09 runs before S10boot, which invokes /sbin/kmodloader and autoloads
+# mt7915e.  At this point procd has mounted the writable overlay and /tmp.
+# Extract the 4 KiB EEPROM from the read-only vendor wlan/wlan_ext/usercfg
+# partition into /tmp and expose it through the firmware search path, so the
+# driver's initial direct firmware request succeeds.  The firmware hotplug
+# handler (11-mt7916-caldata) remains in place as fallback; vendor calibration
+# partitions are never written.
+
+START=09
+
+ZTE_WLAN_CAL_EEPROM=/tmp/zte-wlan/mt7916_eeprom.bin
+ZTE_WLAN_CAL_LINK=/lib/firmware/mediatek/mt7916_eeprom.bin
+
+zte_wlan_caldata_board() {
+	[ -r /proc/device-tree/compatible ] || return 1
+	grep -aq "zte,g7615" /proc/device-tree/compatible
+}
+
+start() {
+	local out="$ZTE_WLAN_CAL_EEPROM"
+	local link="$ZTE_WLAN_CAL_LINK"
+
+	zte_wlan_caldata_board || return 0
+	[ -x /usr/sbin/zte-wlan-caldata ] || return 0
+	[ -f /lib/firmware/mediatek/mt7916_wm.bin ] || return 0
+
+	mkdir -p /tmp/zte-wlan /lib/firmware/mediatek 2>/dev/null || return 0
+	rm -f "$out" 2>/dev/null || true
+
+	if ! /usr/sbin/zte-wlan-caldata -e "$out" >/dev/kmsg 2>&1 || [ ! -s "$out" ]; then
+		echo "zte-wlan-caldata: pre-stage failed; hotplug fallback will retry" >/dev/kmsg 2>/dev/null || true
+		return 0
+	fi
+
+	if [ ! -L "$link" ] || [ "$(readlink "$link" 2>/dev/null)" != "$out" ]; then
+		rm -f "$link" 2>/dev/null || true
+		ln -s "$out" "$link" 2>/dev/null || true
+	fi
+
+	if [ -e "$link" ]; then
+		echo "zte-wlan-caldata: pre-staged MT7916 EEPROM before probe ($out -> $link)" >/dev/kmsg 2>/dev/null || true
+	else
+		echo "zte-wlan-caldata: pre-stage link failed; hotplug fallback will retry" >/dev/kmsg 2>/dev/null || true
+	fi
+	return 0
+}
