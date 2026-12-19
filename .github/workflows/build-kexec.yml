@@ -1,0 +1,189 @@
+# 放到 forks 的 .github/workflows/build-kexec.yml，workflow_dispatch 手动跑。
+#
+# 目的：给 A5 kexec 路线产出**一个能在原厂固件上跑的 kexec 二进制**。
+#
+# 为什么必须静态链接：
+#   原厂用户态是 Buildroot 2017.05 + glibc 2.26（/lib/ld-2.26_64.so）。
+#   任何用新版 glibc/musl 动态链接的二进制都会报
+#   "GLIBC_2.xx not found" 或直接被 ld.so 拒載。静态链接把 libc 焊进去，绕开整个问题。
+#   静态 glibc 唯一的已知坑是 NSS/dlopen，kexec 都不碰。
+#
+# 为什么只能用 kexec_load（不能用 -s）：
+#   实测 zcat /proc/config.gz：
+#     CONFIG_KEXEC=y  CONFIG_KEXEC_CORE=y  # CONFIG_KEXEC_FILE is not set
+#     /proc/sys/kernel/kexec_load_disabled = 0
+#   且 kallsyms 里 __arm64_sys_kexec_file_load 是 **W（weak stub，返回 -ENOSYS）**。
+#   所以必须用经典 kexec_load 路径 —— 也就是必须由用户态 kexec-tools 自己
+#   摆段、算 purgatory、改 dtb。/ 这就是为什么非得编 kexec-tools 不可。
+#
+# 产物：
+#   kexec-aarch64-static   目标二进制（连同 qemu 自测输出、sha256、readelf 证据一起上传）
+#
+# 自检标准（不达标就算失败，别把坏二进制送上机）：
+#   1. file 显示 "statically linked"
+#   2. readelf -d 没有 NEEDED（即真正零动态依赖）
+#   3. qemu-aarch64-static ./kexec --version 能跑出东西
+#      （这一步同时证明它能被 ARM64 内核加载执行，而不只是"编过了"）
+
+name: build-kexec-aarch64-static
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'kexec-tools 版本（留空=自动挑最新可下载的）'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  glibc-static:
+    name: glibc 静态交叉编译
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: 安装交叉工具链
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            build-essential gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            file xz-utils curl ca-certificates
+          aarch64-linux-gnu-gcc --version | head -1
+
+      - name: 下载源码（自动挑可用版本）
+        id: fetch
+        run: |
+          set -eu
+          WANT="${{ inputs.version }}"
+          LIST="$WANT"
+          if [ -z "$WANT" ]; then
+            LIST="2.0.32 2.0.31 2.0.30 2.0.29 2.0.28"
+          fi
+          BASE=https://mirrors.edge.kernel.org/pub/linux/utils/kernel/kexec
+          for V in $LIST; do
+            if curl -fsSLO "$BASE/kexec-tools-$V.tar.xz"; then
+              echo "got kexec-tools-$V"
+              tar xf "kexec-tools-$V.tar.xz"
+              echo "dir=kexec-tools-$V" >> "$GITHUB_OUTPUT"
+              echo "ver=$V" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "-- $V 不可用，换下一个"
+          done
+          echo "::error::所有版本都下载失败，检查网络或镜像地址"
+          exit 1
+
+      - name: 配置 + 编译（多组参数重试）
+        run: |
+          set -u
+          cd "${{ steps.fetch.outputs.dir }}"
+          export CC=aarch64-linux-gnu-gcc AR=aarch64-linux-gnu-ar RANLIB=aarch64-linux-gnu-ranlib
+          # gcc 14 把 implicit-function-declaration 等从警告升级成了错误，
+          # 老版本 kexec-tools 会因此编不过。-std=gnu89 是这些诊断的"合法降级"开关。
+          try() {
+            echo "===== 尝试: CFLAGS=[$1] configure=[$2] ====="
+            make distclean >/dev/null 2>&1 || true
+            # shellcheck disable=SC2086
+            ./configure --host=aarch64-linux-gnu --build="$(uname -m)-pc-linux-gnu" $2 \
+              CFLAGS="$1" LDFLAGS="-static" >cfg.log 2>&1 || { tail -30 cfg.log; return 1; }
+            # shellcheck disable=SC2086
+            make -j"$(nproc)" >build.log 2>&1 || { echo "--- 最后 40 行 ---"; tail -40 build.log; return 1; }
+            B=$(find . -type f -name kexec -perm -u+x | head -1)
+            [ -n "$B" ] || { echo "没产出 kexec 可执行文件"; return 1; }
+            echo "BIN=$B" > /tmp/kexec.path
+            return 0
+          }
+          BASE_CF="-O2 -static"
+          # 四组都显式 --without-zlib：runner 上通常预装了 x86_64 的 zlib1g-dev，
+          # 若不关掉，configure 会往 LIBS 里塞 -lz，交叉链接时报 "file in wrong format"。
+          # 我们只加载未压缩 Image，本来也不需要 zlib。
+          try "$BASE_CF" "--without-xen --without-lua --without-zlib --without-libz" \
+            || try "$BASE_CF -std=gnu89" "--without-xen --without-lua --without-zlib --without-libz" \
+            || try "$BASE_CF -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types -Wno-error=implicit-int -Wno-error=return-mismatch -Wno-error=declaration-missing-parameter-type" "--without-xen --without-lua --without-zlib --without-libz" \
+            || try "$BASE_CF -std=gnu89 -Wno-error" "--without-xen --without-lua --without-zlib --without-libz --disable-werror" \
+            || { echo "::error::四组参数全部失败"; find . -name '*.log' -exec sh -c 'echo "### $1"; tail -25 "$1"' _ {} \; ; exit 1; }
+          . /tmp/kexec.path
+          echo "built: $B"
+          ls -l "$B"
+
+      - name: 自检（不达标就失败）
+        run: |
+          set -eu
+          . /tmp/kexec.path
+          mkdir -p /tmp/out
+          cp "$B" /tmp/out/kexec-aarch64-static
+          chmod +x /tmp/out/kexec-aarch64-static
+          cd /tmp/out
+          echo "=== file ===" | tee verify.txt
+          file kexec-aarch64-static | tee -a verify.txt
+          echo "=== readelf -d（应当无 NEEDED）===" | tee -a verify.txt
+          if readelf -d kexec-aarch64-static 2>/dev/null | grep -q NEEDED; then
+            readelf -d kexec-aarch64-static | tee -a verify.txt
+            echo "::error::还有动态依赖，送上去会 GLIBC 版本冲突"
+            exit 1
+          fi
+          echo "无 NEEDED —— 真静态 OK" | tee -a verify.txt
+          echo "=== readelf -h ===" | tee -a verify.txt
+          readelf -h kexec-aarch64-static | grep -E 'Class|Machine|Type' | tee -a verify.txt
+
+          sudo apt-get install -y --no-install-recommends qemu-user-static
+          echo "=== qemu 实跑 --version ===" | tee -a verify.txt
+          qemu-aarch64-static ./kexec-aarch64-static --version 2>&1 | tee -a verify.txt
+          echo "=== qemu 实跑 --help（确认有 --dtb / --initrd / --command-line）===" | tee -a verify.txt
+          qemu-aarch64-static ./kexec-aarch64-static --help 2>&1 | tee -a verify.txt || true
+          grep -q -- '--dtb' verify.txt || { echo "::error::没有 --dtb 选项，arm64 无法指定设备树"; exit 1; }
+          grep -q -- '--initrd' verify.txt || { echo "::error::没有 --initrd 选项"; exit 1; }
+          sha256sum kexec-aarch64-static | tee -a verify.txt
+
+      - name: 上传
+        uses: actions/upload-artifact@v4
+        with:
+          name: kexec-aarch64-static-glibc
+          path: /tmp/out/
+          retention-days: 30
+
+  musl-static:
+    name: musl 静态（qemu 里原生编，备用）
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    continue-on-error: true
+    steps:
+      - name: 起 arm64 binfmt
+        run: |
+          docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
+
+      - name: 在 arm64 容器里原生编译
+        run: |
+          mkdir -p out && chmod 777 out
+          docker run --rm --privileged -v "$PWD/out:/out" arm64v8/alpine:3.20 sh -euxc '
+            apk add --no-cache build-base curl tar xz file binutils
+            cd /tmp
+            for V in 2.0.32 2.0.31 2.0.30 2.0.29 2.0.28; do
+              if curl -fsSLO https://mirrors.edge.kernel.org/pub/linux/utils/kernel/kexec/kexec-tools-$V.tar.xz; then
+                tar xf kexec-tools-$V.tar.xz; SRC=kexec-tools-$V; break
+              fi
+            done
+            cd "$SRC"
+            ./configure --without-xen --without-lua || ./configure
+            make -j"$(nproc)" || make
+            B=$(find . -type f -name kexec -perm -u+x | head -1)
+            file "$B"
+            readelf -d "$B" | grep NEEDED && exit 1 || true
+            "$B" --version
+            cp "$B" /out/kexec-aarch64-static-musl
+          '
+          cd out
+          file kexec-aarch64-static-musl
+          readelf -d kexec-aarch64-static-musl | grep -q NEEDED && { echo "::error::musl 版仍有动态依赖"; exit 1; } || true
+          sha256sum kexec-aarch64-static-musl
+
+      - name: 上传
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kexec-aarch64-static-musl
+          path: out/
+          retention-days: 30
+          if-no-files-found: warn

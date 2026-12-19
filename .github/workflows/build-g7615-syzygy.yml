@@ -1,0 +1,114 @@
+# 上游 Syzygy 对齐构建：不改 DTS、不改分区表，直接编 fxfall/ZWRT 的 canonical zte_g7615。
+# 放到 ZWRT fork 的 .github/workflows/build-g7615-syzygy.yml 后手动 Run workflow。
+# 产物：immortalwrt-zte-zx279133-zte_g7615-squashfs-sysupgrade.bin（tar：FIT kernel + UBI rootfs）+ initramfs.itb
+name: Build G7615 upstream Syzygy image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'ZWRT branch/tag/commit'
+        required: true
+        default: 'next'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - name: 腾出磁盘空间
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost /usr/share/swift /opt/az /usr/local/.ghcup
+          df -h / | tail -1
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update -y
+          PKGS="build-essential autoconf automake autopoint binutils bison bzip2 ccache clang cmake cpio \
+                curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib g++-multilib git \
+                gnutls-dev gperf haveged help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+                libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev \
+                libpython3-dev libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz \
+                mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip \
+                python3-ply python3-docutils python3-pyelftools qemu-utils re2c rsync scons \
+                squashfs-tools subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd"
+          sudo apt-get install -y --no-install-recommends $PKGS || {
+            for p in $PKGS; do sudo apt-get install -y --no-install-recommends "$p" || echo "== SKIP $p =="; done; }
+
+      - name: 安装 feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: 配置 canonical zte_g7615（Syzygy prod-single-104）
+        run: |
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+          CONFIG_TARGET_ROOTFS_SQUASHFS=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+          EOF
+          make defconfig
+          grep -E 'CONFIG_TARGET_zte|DEVICE_zte_g7615|ROOTFS_SQUASHFS|ROOTFS_INITRAMFS' .config
+
+      - name: 预下载
+        run: make download -j8 || make download -j1 V=s
+
+      - name: 编译
+        run: make -j$(nproc) || make -j1 V=s
+
+      - name: 校验产物（sysupgrade tar + FIT + UBI#）
+        run: |
+          set -e
+          ls -lh bin/targets/zte/zx279133/
+          python3 - <<'PY'
+          import glob, tarfile, pathlib
+          d = pathlib.Path('bin/targets/zte/zx279133')
+          sus = sorted(d.glob('*zte_g7615*sysupgrade*'))
+          itbs = sorted(d.glob('*zte_g7615*initramfs*'))
+          print('sysupgrade:', sus)
+          print('initramfs:', itbs)
+          assert sus, 'no sysupgrade artifact'
+          assert itbs, 'no initramfs artifact'
+          su = sus[0]
+          with tarfile.open(su) as t:
+              names = t.getnames()
+              print('tar entries:', names[:12])
+              kernel_name = next(n for n in names if n.endswith('/kernel'))
+              root_names = [n for n in names if n.endswith('/root') or n.endswith('/rootfs')]
+              assert root_names, f'no root/rootfs member in {names}'
+              rootfs_name = root_names[0]
+              print('kernel member:', kernel_name, 'rootfs member:', rootfs_name)
+              k = t.extractfile(kernel_name).read()
+              r = t.extractfile(rootfs_name).read(16)
+              print('kernel bytes:', len(k), 'magic:', k[:4].hex())
+              print('rootfs magic:', r[:4])
+              assert k[:4] == bytes.fromhex('d00dfeed'), 'kernel is not FIT'
+              assert len(k) <= 12 * 1024 * 1024, 'kernel exceeds 12 MiB Syzygy partition'
+              assert r[:4] == b'UBI#', 'rootfs is not single-volume UBI#'
+          print('artifact checks PASS')
+          PY
+          (cd bin/targets/zte/zx279133 && sha256sum *zte_g7615* > /tmp/g7615.sha256 && cat /tmp/g7615.sha256)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: g7615-upstream-syzygy
+          path: |
+            bin/targets/zte/zx279133/*zte_g7615*sysupgrade*
+            bin/targets/zte/zx279133/*zte_g7615*initramfs*
+            /tmp/g7615.sha256
+          if-no-files-found: error
+          retention-days: 30
