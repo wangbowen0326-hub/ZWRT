@@ -1,3 +1,11 @@
+> [!IMPORTANT]
+> **G7615 V1（ZX279132，电信版 vid=91）实机进展 — 2026-12-19**
+> 本 fork 新增了 G7615 V1 实机适配记录：已在 Syzygy M6 U-Boot（`prod-single-104`）上跑通 ZWRT R47 final（`r0-cd798d8`），双 MT7916 PCIe 枚举、双频 AP、LAN3 千兆、S09 EEPROM 预提取与标准 sysupgrade 三种升级路径均在本机实测通过。下方上游机型表中 G7615 行仍是上游原始状态，已落后于本 fork 的实机结果；详细说明、刷机步骤、验收清单、上游对比与限制请看 **[docs/g7615-v1-r47-project.md](docs/g7615-v1-r47-project.md)**。
+>
+> **AI 制作声明**：作者是个人新手，没有底层驱动开发或反汇编能力；本 fork 的分析、补丁、构建、刷机与文档全部在作者授权下由 AI（Doubao 办公智能体）完成。本镜像仅适用于 G7615 V1 电信版 vid=91 + Syzygy M6 `prod-single-104` 布局，其他型号或原厂 U-Boot 不要直接刷。
+>
+> 上游实机反馈：https://github.com/fxfall/ZWRT/issues/348
+
 <img src="https://avatars.githubusercontent.com/u/53193414?s=200&v=4" alt="ImmortalWrt logo" width="140" height="140" align="right">
 
 # ZWRT — ImmortalWrt for ZTE ZX279133 / ZX279132
